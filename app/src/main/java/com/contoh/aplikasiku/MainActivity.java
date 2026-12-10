@@ -2,6 +2,7 @@ package com.contoh.aplikasiku;
 
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.media.AudioManager;
 import android.media.MediaPlayer;
@@ -28,29 +29,73 @@ public class MainActivity extends AppCompatActivity {
     private static final String AUDIO_SETTINGS_OPEN_TEXT = "Pengaturan Audio dan TTS — Tekan tahan untuk membuka";
     private static final String AUDIO_SETTINGS_CLOSE_TEXT = "Pengaturan Audio dan TTS — Tekan tahan untuk menutup";
 
+    private static final String PREFS_NAME = "mancing_seru_by_satria_prefs";
+    private static final String KEY_BALANCE = "balance";
+    private static final String KEY_ROD_LEVEL = "rod_level";
+    private static final String KEY_HAS_BOAT_RIVER = "has_boat_river";
+    private static final String KEY_HAS_SHIP_RIVER = "has_ship_river";
+    private static final String KEY_HAS_SHIP_SEA = "has_ship_sea";
+    private static final String KEY_LOCATION_ID = "location_id";
+
+    // Harga alat pancing dan wahana
+    private static final int PRICE_ROD_LV2 = 150000;
+    private static final int PRICE_ROD_LV3 = 400000;
+    private static final int PRICE_BOAT_RIVER = 500000;
+    private static final int PRICE_SHIP_RIVER = 1000000;
+    private static final int PRICE_SHIP_SEA = 2000000;
+
+    // Faktor pengali agar suara laut lebih pelan daripada suara sungai
+    private static final float SEA_AMBIENCE_ATTENUATION = 0.55f;
+
+    // ID Lokasi:
+    // 0 = Sungai (awal)
+    // 1 = Perahu di Sungai
+    // 2 = Kapal di Sungai
+    // 3 = Kapal di Laut
+    private static final int LOC_RIVER_BANK = 0;
+    private static final int LOC_BOAT_RIVER = 1;
+    private static final int LOC_SHIP_RIVER = 2;
+    private static final int LOC_SHIP_SEA = 3;
+
     private TextToSpeech tts;
     private boolean isTtsReady = false;
     private String selectedTtsEngine = null;
 
     private TextView statusText;
+
+    // Kontainer mode tampilan
+    private LinearLayout fishingModeLayout;
+    private LinearLayout logisticsModeLayout;
+
+    // Tombol mode memancing
     private Button mainActionButton;
     private Button sellButton;
     private Button balanceButton;
+    private Button logisticsButton;
     private Button audioSettingsButton;
     private Button exitButton;
 
-    // Panel Pengaturan Audio dan TTS (di dalam layar yang sama)
+    // Tombol mode logistik
+    private Button upgradeRod2Button;
+    private Button upgradeRod3Button;
+    private Button buyBoatRiverButton;
+    private Button buyShipRiverButton;
+    private Button buyShipSeaButton;
+    private Button backButton;
+
+    // Panel Pengaturan Audio dan TTS
     private LinearLayout audioSettingsPanel;
     private TextView ttsVolumeText;
-    private TextView riverVolumeText;
+    private TextView backgroundVolumeText;
     private TextView sfxVolumeText;
     private TextView currentEngineText;
 
-    private float ttsVolume = 1.0f;     // 0.0f - 1.0f
-    private float riverVolume = 0.25f;  // 0.0f - 1.0f
-    private float sfxVolume = 1.0f;    // 0.0f - 1.0f
+    private float ttsVolume = 1.0f;
+    private float backgroundVolume = 0.25f;
+    private float sfxVolume = 1.0f;
+    private boolean isSeaAmbienceActive = false;
 
-    // Pemutar khusus back sound (sungai.mp3)
+    // Pemutar latar & efek suara
     private AudioPlayer backSoundPlayer;
     private MediaPlayer sfxPlayer;
 
@@ -60,8 +105,13 @@ public class MainActivity extends AppCompatActivity {
     // Status game: 0 = siap lempar, 1 = menunggu sambaran (tombol nonaktif), 2 = ikan menyambar (tombol tarik aktif)
     private int gameState = 0;
 
-    // Saldo utama (terkumpul terus dari semua hasil jual ikan)
+    // Data tersimpan
     private int balance = 0;
+    private int rodLevel = 1;
+    private boolean hasBoatRiver = false;
+    private boolean hasShipRiver = false;
+    private boolean hasShipSea = false;
+    private int currentLocationId = LOC_RIVER_BANK;
 
     // Ikan yang ada di tas (belum dijual)
     private int pendingValue = 0;
@@ -72,9 +122,14 @@ public class MainActivity extends AppCompatActivity {
     private int currentFishWeight = 0;
     private int currentFishPrice = 0;
 
-    private final String[] fishNames = {
+    private final String[] riverFishNames = {
             "Ikan Gabus", "Ikan Lele", "Ikan Patin", "Ikan Nila",
-            "Ikan Gurame", "Ikan Mas", "Ikan Bawal", "Ikan Toman"
+            "Ikan Gurame", "Ikan Mas", "Ikan Baung", "Ikan Jelawat"
+    };
+
+    private final String[] seaFishNames = {
+            "Ikan Kakap", "Ikan Kerapu", "Ikan Tenggiri", "Ikan Tuna",
+            "Ikan Baronang", "Ikan Marlin", "Ikan Kuwe", "Ikan Layaran"
     };
 
     private final Runnable escapeRunnable = new Runnable() {
@@ -94,17 +149,26 @@ public class MainActivity extends AppCompatActivity {
         public void run() {
             if (gameState == 1) {
                 gameState = 2;
-                currentFishName = fishNames[random.nextInt(fishNames.length)];
-                currentFishWeight = random.nextInt(6) + 1; // 1 sampai 6 kg
-                currentFishPrice = currentFishWeight * 15000;
+
+                boolean isSea = isSeaLocation(currentLocationId);
+                String[] pool = isSea ? seaFishNames : riverFishNames;
+                currentFishName = pool[random.nextInt(pool.length)];
+
+                int minWeight = 1 + (rodLevel - 1) + (currentLocationId / 2);
+                int maxWeight = (isSea ? 10 : 6) + (rodLevel * 2) + (currentLocationId * 2);
+                currentFishWeight = random.nextInt(maxWeight - minWeight + 1) + minWeight;
+
+                int pricePerKg = getPricePerKg();
+                currentFishPrice = currentFishWeight * pricePerKg;
 
                 playRawIfExists("sambar");
                 setMainButtonState("Tarik Ikan", true);
-                updateMessage("Ikan menyambar! Ada " + currentFishName + " " + currentFishWeight +
+                updateMessage("Ikan menyambar di " + getLocationName(currentLocationId) + "! Ada " +
+                        currentFishName + " " + currentFishWeight +
                         " kilo. Segera tekan Tarik Ikan sebelum kabur!");
 
                 handler.removeCallbacks(escapeRunnable);
-                handler.postDelayed(escapeRunnable, 3000); // 3 detik sebelum ikan kabur
+                handler.postDelayed(escapeRunnable, 3000);
             }
         }
     };
@@ -113,13 +177,113 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        loadProgress();
         initTts(null);
         buildUiProgrammatically();
+        refreshLogisticsLabels();
+        startAmbienceForLocation(currentLocationId);
 
-        backSoundPlayer = new AudioPlayer(this, R.raw.sungai, riverVolume, true);
+        updateMessage("Selamat datang di game Mancing Seru by Satria. Lokasi saat ini: " +
+                getLocationName(currentLocationId) + ", alat pancing level " + rodLevel +
+                ", saldo Rp" + balance + ". Tekan Lempar Umpan untuk mulai.");
+    }
+
+    private void loadProgress() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        balance = prefs.getInt(KEY_BALANCE, 0);
+        rodLevel = prefs.getInt(KEY_ROD_LEVEL, 1);
+        hasBoatRiver = prefs.getBoolean(KEY_HAS_BOAT_RIVER, false);
+        hasShipRiver = prefs.getBoolean(KEY_HAS_SHIP_RIVER, false);
+        hasShipSea = prefs.getBoolean(KEY_HAS_SHIP_SEA, false);
+        currentLocationId = prefs.getInt(KEY_LOCATION_ID, LOC_RIVER_BANK);
+
+        if (rodLevel < 1) rodLevel = 1;
+        if (rodLevel > 3) rodLevel = 3;
+    }
+
+    private void saveProgress() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        prefs.edit()
+                .putInt(KEY_BALANCE, balance)
+                .putInt(KEY_ROD_LEVEL, rodLevel)
+                .putBoolean(KEY_HAS_BOAT_RIVER, hasBoatRiver)
+                .putBoolean(KEY_HAS_SHIP_RIVER, hasShipRiver)
+                .putBoolean(KEY_HAS_SHIP_SEA, hasShipSea)
+                .putInt(KEY_LOCATION_ID, currentLocationId)
+                .apply();
+    }
+
+    private boolean isSeaLocation(int locId) {
+        return locId == LOC_SHIP_SEA;
+    }
+
+    private String getLocationName(int locId) {
+        switch (locId) {
+            case LOC_BOAT_RIVER:
+                return "Perahu di Sungai";
+            case LOC_SHIP_RIVER:
+                return "Kapal di Sungai";
+            case LOC_SHIP_SEA:
+                return "Kapal di Laut";
+            case LOC_RIVER_BANK:
+            default:
+                return "Sungai";
+        }
+    }
+
+    private int getPricePerKg() {
+        int basePerKg;
+        switch (currentLocationId) {
+            case LOC_BOAT_RIVER:
+                basePerKg = 25000;
+                break;
+            case LOC_SHIP_RIVER:
+                basePerKg = 40000;
+                break;
+            case LOC_SHIP_SEA:
+                basePerKg = 65000;
+                break;
+            case LOC_RIVER_BANK:
+            default:
+                basePerKg = 15000;
+                break;
+        }
+
+        if (rodLevel == 2) {
+            return basePerKg + 10000;
+        } else if (rodLevel >= 3) {
+            return basePerKg + 25000;
+        }
+        return basePerKg;
+    }
+
+    private float getEffectiveBackgroundVolume(boolean isSea) {
+        float effective = isSea ? (backgroundVolume * SEA_AMBIENCE_ATTENUATION) : backgroundVolume;
+        if (effective < 0.0f) return 0.0f;
+        if (effective > 1.0f) return 1.0f;
+        return effective;
+    }
+
+    private void startAmbienceForLocation(int locId) {
+        if (backSoundPlayer != null) {
+            backSoundPlayer.release();
+            backSoundPlayer = null;
+        }
+        int resId = 0;
+        boolean useSea = false;
+        if (isSeaLocation(locId)) {
+            resId = getResources().getIdentifier("laut", "raw", getPackageName());
+            if (resId != 0) {
+                useSea = true;
+            }
+        }
+        if (resId == 0) {
+            resId = R.raw.sungai;
+            useSea = false;
+        }
+        isSeaAmbienceActive = useSea;
+        backSoundPlayer = new AudioPlayer(this, resId, getEffectiveBackgroundVolume(isSeaAmbienceActive), true);
         backSoundPlayer.play();
-
-        updateMessage("Selamat datang di game Mancing Seru by Satria. Tekan Lempar Umpan untuk mulai.");
     }
 
     private void initTts(String enginePackage) {
@@ -189,17 +353,25 @@ public class MainActivity extends AppCompatActivity {
         statusParams.setMargins(0, 0, 0, dp(18));
         rootLayout.addView(statusText, statusParams);
 
+        // --- MODE 1: TAMPILAN UTAMA MEMANCING ---
+        fishingModeLayout = new LinearLayout(this);
+        fishingModeLayout.setOrientation(LinearLayout.VERTICAL);
+
         mainActionButton = createStyledButton("Lempar Umpan", Color.parseColor("#00897B"));
         mainActionButton.setOnClickListener(v -> handleMainAction());
-        rootLayout.addView(mainActionButton);
+        fishingModeLayout.addView(mainActionButton);
 
         sellButton = createStyledButton("Jual Ikan", Color.parseColor("#F57C00"));
         sellButton.setOnClickListener(v -> handleSellFish());
-        rootLayout.addView(sellButton);
+        fishingModeLayout.addView(sellButton);
 
         balanceButton = createStyledButton("Cek Saldo", Color.parseColor("#1976D2"));
         balanceButton.setOnClickListener(v -> handleCheckBalance());
-        rootLayout.addView(balanceButton);
+        fishingModeLayout.addView(balanceButton);
+
+        logisticsButton = createStyledButton("Logistik Memancing", Color.parseColor("#00695C"));
+        logisticsButton.setOnClickListener(v -> openLogisticsMode());
+        fishingModeLayout.addView(logisticsButton);
 
         audioSettingsButton = createStyledButton(AUDIO_SETTINGS_OPEN_TEXT, Color.parseColor("#5E35B1"));
         audioSettingsButton.setOnClickListener(v -> {
@@ -213,20 +385,184 @@ public class MainActivity extends AppCompatActivity {
             toggleAudioSettingsPanel();
             return true;
         });
-        rootLayout.addView(audioSettingsButton);
+        fishingModeLayout.addView(audioSettingsButton);
 
         audioSettingsPanel = buildAudioSettingsPanel();
-        rootLayout.addView(audioSettingsPanel);
+        fishingModeLayout.addView(audioSettingsPanel);
 
         exitButton = createStyledButton("Keluar Game", Color.parseColor("#C62828"));
         exitButton.setOnClickListener(v -> {
+            saveProgress();
             speak("Keluar dari game Mancing Seru by Satria.");
             finishAffinity();
         });
-        rootLayout.addView(exitButton);
+        fishingModeLayout.addView(exitButton);
+
+        rootLayout.addView(fishingModeLayout);
+
+        // --- MODE 2: TAMPILAN LOGISTIK MEMANCING ---
+        logisticsModeLayout = new LinearLayout(this);
+        logisticsModeLayout.setOrientation(LinearLayout.VERTICAL);
+        logisticsModeLayout.setVisibility(View.GONE);
+
+        upgradeRod2Button = createStyledButton("Upgrade Pancing Level 2", Color.parseColor("#00838F"));
+        upgradeRod2Button.setOnClickListener(v -> handleUpgradeRod(2, PRICE_ROD_LV2));
+        logisticsModeLayout.addView(upgradeRod2Button);
+
+        upgradeRod3Button = createStyledButton("Upgrade Pancing Level 3", Color.parseColor("#006064"));
+        upgradeRod3Button.setOnClickListener(v -> handleUpgradeRod(3, PRICE_ROD_LV3));
+        logisticsModeLayout.addView(upgradeRod3Button);
+
+        buyBoatRiverButton = createStyledButton("Perahu Sungai", Color.parseColor("#1565C0"));
+        buyBoatRiverButton.setOnClickListener(v -> handlePurchaseLocation(
+                LOC_BOAT_RIVER, PRICE_BOAT_RIVER, "Perahu di Sungai", 1
+        ));
+        logisticsModeLayout.addView(buyBoatRiverButton);
+
+        buyShipRiverButton = createStyledButton("Kapal di Sungai", Color.parseColor("#EF6C00"));
+        buyShipRiverButton.setOnClickListener(v -> handlePurchaseLocation(
+                LOC_SHIP_RIVER, PRICE_SHIP_RIVER, "Kapal di Sungai", 2
+        ));
+        logisticsModeLayout.addView(buyShipRiverButton);
+
+        buyShipSeaButton = createStyledButton("Kapal di Laut", Color.parseColor("#AD1457"));
+        buyShipSeaButton.setOnClickListener(v -> handlePurchaseLocation(
+                LOC_SHIP_SEA, PRICE_SHIP_SEA, "Kapal di Laut", 3
+        ));
+        logisticsModeLayout.addView(buyShipSeaButton);
+
+        backButton = createStyledButton("Kembali", Color.parseColor("#2E7D32"));
+        backButton.setOnClickListener(v -> closeLogisticsMode());
+        logisticsModeLayout.addView(backButton);
+
+        rootLayout.addView(logisticsModeLayout);
 
         scrollView.addView(rootLayout);
         setContentView(scrollView);
+    }
+
+    private void openLogisticsMode() {
+        if (gameState == 1) {
+            handler.removeCallbacks(biteRunnable);
+            handler.removeCallbacks(escapeRunnable);
+            gameState = 0;
+            setMainButtonState("Lempar Umpan", true);
+        }
+        fishingModeLayout.setVisibility(View.GONE);
+        logisticsModeLayout.setVisibility(View.VISIBLE);
+        refreshLogisticsLabels();
+        updateMessage("Masuk ke Logistik Memancing. Saldo kamu Rp" + balance +
+                ". Pilih upgrade alat pancing atau beli perahu dan kapal.");
+    }
+
+    private void closeLogisticsMode() {
+        logisticsModeLayout.setVisibility(View.GONE);
+        fishingModeLayout.setVisibility(View.VISIBLE);
+        updateMessage("Kembali ke mode memancing di " + getLocationName(currentLocationId) +
+                ", alat pancing level " + rodLevel + ".");
+    }
+
+    private void refreshLogisticsLabels() {
+        String lv2Text = (rodLevel >= 2)
+                ? "Alat Pancing Level 2 (Sudah Dimiliki)"
+                : "Upgrade Pancing Level 2 — Rp" + PRICE_ROD_LV2;
+        upgradeRod2Button.setText(lv2Text);
+        upgradeRod2Button.setContentDescription(lv2Text);
+
+        String lv3Text = (rodLevel >= 3)
+                ? "Alat Pancing Level 3 (Sudah Dimiliki)"
+                : "Upgrade Pancing Level 3 — Rp" + PRICE_ROD_LV3;
+        upgradeRod3Button.setText(lv3Text);
+        upgradeRod3Button.setContentDescription(lv3Text);
+
+        String boatRiverText = hasBoatRiver
+                ? (currentLocationId == LOC_BOAT_RIVER ? "Perahu di Sungai (Sedang Digunakan)" : "Pakai Perahu di Sungai")
+                : "Beli Perahu di Sungai — Rp" + PRICE_BOAT_RIVER;
+        buyBoatRiverButton.setText(boatRiverText);
+        buyBoatRiverButton.setContentDescription(boatRiverText);
+
+        String shipRiverText = hasShipRiver
+                ? (currentLocationId == LOC_SHIP_RIVER ? "Kapal di Sungai (Sedang Digunakan)" : "Pakai Kapal di Sungai")
+                : "Beli Kapal di Sungai — Rp" + PRICE_SHIP_RIVER;
+        buyShipRiverButton.setText(shipRiverText);
+        buyShipRiverButton.setContentDescription(shipRiverText);
+
+        String shipSeaText = hasShipSea
+                ? (currentLocationId == LOC_SHIP_SEA ? "Kapal di Laut (Sedang Digunakan)" : "Pakai Kapal di Laut")
+                : "Beli Kapal di Laut — Rp" + PRICE_SHIP_SEA;
+        buyShipSeaButton.setText(shipSeaText);
+        buyShipSeaButton.setContentDescription(shipSeaText);
+    }
+
+    private void handleUpgradeRod(int targetLevel, int price) {
+        if (rodLevel >= targetLevel) {
+            updateMessage("Alat pancing kamu sudah level " + rodLevel + ".");
+            return;
+        }
+        if (targetLevel - rodLevel > 1) {
+            updateMessage("Upgrade alat pancing ke level " + (rodLevel + 1) + " terlebih dahulu.");
+            return;
+        }
+        if (balance < price) {
+            int kurang = price - balance;
+            updateMessage("Saldo belum cukup untuk upgrade ke level " + targetLevel +
+                    ". Saldo kamu Rp" + balance + ", masih kurang Rp" + kurang + ".");
+            return;
+        }
+
+        balance -= price;
+        rodLevel = targetLevel;
+        saveProgress();
+        playRawIfExists("beli");
+        refreshLogisticsLabels();
+        updateMessage("Berhasil membeli dan upgrade alat pancing ke level " + rodLevel +
+                "! Sisa saldo kamu Rp" + balance + ".");
+    }
+
+    private void handlePurchaseLocation(int locId, int price, String labelName, int ownedFlagIndex) {
+        boolean alreadyOwned = isLocationOwned(ownedFlagIndex);
+        if (alreadyOwned) {
+            if (currentLocationId == locId) {
+                updateMessage("Kamu sudah berada di " + labelName + ".");
+            } else {
+                currentLocationId = locId;
+                saveProgress();
+                startAmbienceForLocation(currentLocationId);
+                refreshLogisticsLabels();
+                updateMessage("Berpindah ke " + labelName + ".");
+            }
+            return;
+        }
+
+        if (balance < price) {
+            int kurang = price - balance;
+            updateMessage("Saldo belum cukup untuk membeli " + labelName +
+                    ". Saldo kamu Rp" + balance + ", masih kurang Rp" + kurang + ".");
+            return;
+        }
+
+        balance -= price;
+        setLocationOwned(ownedFlagIndex);
+        currentLocationId = locId;
+        saveProgress();
+        startAmbienceForLocation(currentLocationId);
+        playRawIfExists("beli");
+        refreshLogisticsLabels();
+        updateMessage("Selamat! Berhasil membeli dan menggunakan " + labelName +
+                ". Sisa saldo kamu Rp" + balance + ".");
+    }
+
+    private boolean isLocationOwned(int flagIndex) {
+        if (flagIndex == 1) return hasBoatRiver;
+        if (flagIndex == 2) return hasShipRiver;
+        if (flagIndex == 3) return hasShipSea;
+        return false;
+    }
+
+    private void setLocationOwned(int flagIndex) {
+        if (flagIndex == 1) hasBoatRiver = true;
+        else if (flagIndex == 2) hasShipRiver = true;
+        else if (flagIndex == 3) hasShipSea = true;
     }
 
     private void setMainButtonState(String label, boolean enabled) {
@@ -251,7 +587,6 @@ public class MainActivity extends AppCompatActivity {
         panelParams.setMargins(0, 0, 0, dp(14));
         panel.setLayoutParams(panelParams);
 
-        // 1. Volume TTS
         ttsVolumeText = new TextView(this);
         ttsVolumeText.setTextColor(Color.WHITE);
         ttsVolumeText.setTextSize(16f);
@@ -266,22 +601,20 @@ public class MainActivity extends AppCompatActivity {
         ttsVolUp.setOnClickListener(v -> adjustTtsVolume(0.1f));
         panel.addView(ttsVolUp);
 
-        // 2. Volume Latar Sungai
-        riverVolumeText = new TextView(this);
-        riverVolumeText.setTextColor(Color.WHITE);
-        riverVolumeText.setTextSize(16f);
-        updateRiverVolumeLabel();
-        panel.addView(riverVolumeText);
+        backgroundVolumeText = new TextView(this);
+        backgroundVolumeText.setTextColor(Color.WHITE);
+        backgroundVolumeText.setTextSize(16f);
+        updateBackgroundVolumeLabel();
+        panel.addView(backgroundVolumeText);
 
-        Button riverVolDown = createStyledButton("Kurangi Volume Latar Sungai", Color.parseColor("#37474F"));
-        riverVolDown.setOnClickListener(v -> adjustRiverVolume(-0.1f));
-        panel.addView(riverVolDown);
+        Button bgVolDown = createStyledButton("Kurangi Volume Background", Color.parseColor("#37474F"));
+        bgVolDown.setOnClickListener(v -> adjustBackgroundVolume(-0.1f));
+        panel.addView(bgVolDown);
 
-        Button riverVolUp = createStyledButton("Tambah Volume Latar Sungai", Color.parseColor("#455A64"));
-        riverVolUp.setOnClickListener(v -> adjustRiverVolume(0.1f));
-        panel.addView(riverVolUp);
+        Button bgVolUp = createStyledButton("Tambah Volume Background", Color.parseColor("#455A64"));
+        bgVolUp.setOnClickListener(v -> adjustBackgroundVolume(0.1f));
+        panel.addView(bgVolUp);
 
-        // 3. Volume Efek Suara
         sfxVolumeText = new TextView(this);
         sfxVolumeText.setTextColor(Color.WHITE);
         sfxVolumeText.setTextSize(16f);
@@ -296,7 +629,6 @@ public class MainActivity extends AppCompatActivity {
         sfxVolUp.setOnClickListener(v -> adjustSfxVolume(0.1f));
         panel.addView(sfxVolUp);
 
-        // 4. Pilih Mesin TTS
         currentEngineText = new TextView(this);
         currentEngineText.setTextColor(Color.parseColor("#80CBC4"));
         currentEngineText.setTextSize(16f);
@@ -320,7 +652,7 @@ public class MainActivity extends AppCompatActivity {
             audioSettingsPanel.setVisibility(View.VISIBLE);
             audioSettingsButton.setText(AUDIO_SETTINGS_CLOSE_TEXT);
             audioSettingsButton.setContentDescription(AUDIO_SETTINGS_CLOSE_TEXT);
-            updateMessage("Pengaturan audio dan TTS dibuka. Di dalamnya ada volume TTS, volume latar sungai, volume efek suara, dan pilih mesin TTS.");
+            updateMessage("Pengaturan audio dan TTS dibuka. Di dalamnya ada volume TTS, volume background, volume efek suara, dan pilih mesin TTS.");
         }
     }
 
@@ -331,14 +663,14 @@ public class MainActivity extends AppCompatActivity {
         updateMessage("Volume TTS diatur ke " + percent + " persen.");
     }
 
-    private void adjustRiverVolume(float delta) {
-        riverVolume = clamp01(riverVolume + delta);
+    private void adjustBackgroundVolume(float delta) {
+        backgroundVolume = clamp01(backgroundVolume + delta);
         if (backSoundPlayer != null) {
-            backSoundPlayer.setVolume(riverVolume);
+            backSoundPlayer.setVolume(getEffectiveBackgroundVolume(isSeaAmbienceActive));
         }
-        updateRiverVolumeLabel();
-        int percent = Math.round(riverVolume * 100);
-        updateMessage("Volume latar sungai diatur ke " + percent + " persen.");
+        updateBackgroundVolumeLabel();
+        int percent = Math.round(backgroundVolume * 100);
+        updateMessage("Volume background diatur ke " + percent + " persen.");
     }
 
     private void adjustSfxVolume(float delta) {
@@ -354,9 +686,9 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void updateRiverVolumeLabel() {
-        if (riverVolumeText != null) {
-            riverVolumeText.setText("Volume Latar Sungai: " + Math.round(riverVolume * 100) + "%");
+    private void updateBackgroundVolumeLabel() {
+        if (backgroundVolumeText != null) {
+            backgroundVolumeText.setText("Volume Background: " + Math.round(backgroundVolume * 100) + "%");
         }
     }
 
@@ -446,9 +778,10 @@ public class MainActivity extends AppCompatActivity {
             gameState = 1;
             setMainButtonState("Menunggu Sambaran", false);
             playRawIfExists("lempar");
-            updateMessage("Umpan dilempar ke sungai. Tunggu ikan menyambar.");
+            updateMessage("Umpan dilempar di " + getLocationName(currentLocationId) +
+                    ". Tunggu ikan menyambar.");
 
-            int delayMs = (random.nextInt(3) + 2) * 1000; // 2 sampai 4 detik
+            int delayMs = (random.nextInt(3) + 2) * 1000;
             handler.removeCallbacks(biteRunnable);
             handler.removeCallbacks(escapeRunnable);
             handler.postDelayed(biteRunnable, delayMs);
@@ -486,6 +819,7 @@ public class MainActivity extends AppCompatActivity {
         totalWeightKg = 0;
         fishCount = 0;
 
+        saveProgress();
         playRawIfExists("jual");
         updateMessage("Berhasil menjual " + soldCount + " ikan senilai Rp" + soldAmount +
                 ". Total saldo kamu sekarang Rp" + balance + ".");
@@ -494,11 +828,15 @@ public class MainActivity extends AppCompatActivity {
     private void handleCheckBalance() {
         playRawIfExists("saldo");
 
+        String locName = getLocationName(currentLocationId);
         if (fishCount > 0) {
-            updateMessage("Saldo terkumpul kamu saat ini Rp" + balance +
+            updateMessage("Saldo kamu saat ini Rp" + balance +
+                    ". Lokasi " + locName + ", pancing level " + rodLevel +
                     ". Masih ada " + fishCount + " ikan di tas senilai Rp" + pendingValue + " yang belum dijual.");
         } else {
-            updateMessage("Saldo terkumpul kamu saat ini Rp" + balance + ". Tas ikan sedang kosong.");
+            updateMessage("Saldo kamu saat ini Rp" + balance +
+                    ". Lokasi " + locName + ", pancing level " + rodLevel +
+                    ". Tas ikan sedang kosong.");
         }
     }
 
@@ -563,6 +901,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        saveProgress();
         if (backSoundPlayer != null) {
             backSoundPlayer.pause();
         }
@@ -573,6 +912,7 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        saveProgress();
         handler.removeCallbacks(biteRunnable);
         handler.removeCallbacks(escapeRunnable);
         if (tts != null) {
@@ -592,7 +932,6 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    // Kelas pemutar khusus untuk back sound
     private static class AudioPlayer {
         private MediaPlayer player;
         private final Context appContext;
